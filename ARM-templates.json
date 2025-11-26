@@ -1,0 +1,639 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "adminUsername": {
+      "type": "String",
+      "metadata": {
+        "description": "Admin username for all VMs"
+      }
+    },
+    "adminPassword": {
+      "type": "SecureString",
+      "metadata": {
+        "description": "Admin password for all VMs"
+      }
+    },
+    "location": {
+      "defaultValue": "eastus",
+      "type": "String",
+      "metadata": {
+        "description": "Primary location for resources"
+      }
+    },
+    "location2": {
+      "defaultValue": "eastus2",
+      "type": "String",
+      "metadata": {
+        "description": "Secondary location for resources"
+      }
+    },
+    "firewallSku": {
+      "type": "String",
+      "defaultValue": "AZFW_VNet",
+      "allowedValues": [
+        "AZFW_VNet",
+        "AZFW_Hub"
+      ],
+      "metadata": {
+        "description": "The SKU of Azure Firewall"
+      }
+    },
+    "firewallTier": {
+      "type": "String",
+      "defaultValue": "Standard",
+      "allowedValues": [
+        "Standard",
+        "Premium"
+      ],
+      "metadata": {
+        "description": "The tier of Azure Firewall"
+      }
+    }
+  },
+  "variables": {
+    "vnet1Name": "NewVNetPrimary",
+    "vnet2Name": "NewVNetSecondary",
+    "vnet1AddressPrefix": "10.10.0.0/16",
+    "vnet2AddressPrefix": "10.20.0.0/16",
+    "subnet1Name": "NewWebSubnet",
+    "subnet1Prefix": "10.10.1.0/24",
+    "subnet2Name": "NewBackendSubnet",
+    "subnet2Prefix": "10.20.1.0/24",
+    "azureFirewallSubnetName": "AzureFirewallSubnet",
+    "azureFirewallSubnetPrefix": "10.10.100.0/24",
+    "azureFirewallName": "NewAzureFirewall",
+    "azureFirewallPublicIPName": "NewFirewallPublicIP",
+    "webVMSize": "Standard_B2ms",
+    "backendVMSize": "Standard_B2ms",
+    "availabilitySetName": "NewWebAvailabilitySet",
+    "loadBalancerName": "NewWebLoadBalancer",
+    "publicIPAddressName": "NewWebPublicIP",
+    "rdGatewayPublicIPName": "NewRDGatewayPublicIP",
+    "rdGatewayName": "NewRDGateway",
+    "storageAccountEastUS": "[concat('newstor', uniqueString(resourceGroup().id, 'eastus'))]",
+    "storageAccountEastUS2": "[concat('newstor', uniqueString(resourceGroup().id, 'eastus2'))]",
+    "fileShareName": "newfileshare",
+    "nic1Name": "new-w1-nic",
+    "nic2Name": "new-w2-nic",
+    "nic3Name": "new-ws11-nic",
+    "routeTableName": "NewFirewallRouteTable",
+    "firewallPolicyName": "NewFirewallPolicy",
+    "ruleCollectionGroupName": "NewDefaultRules"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2021-04-01",
+      "name": "[variables('storageAccountEastUS')]",
+      "location": "[parameters('location')]",
+      "sku": { "name": "Standard_ZRS" },
+      "kind": "StorageV2",
+      "properties": { "supportsHttpsTrafficOnly": true, "accessTier": "Hot" }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2021-04-01",
+      "name": "[variables('storageAccountEastUS2')]",
+      "location": "[parameters('location2')]",
+      "sku": { "name": "Standard_GRS" },
+      "kind": "StorageV2",
+      "properties": { "supportsHttpsTrafficOnly": true, "accessTier": "Hot" }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('vnet1Name')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": { "addressPrefixes": ["[variables('vnet1AddressPrefix')]"] },
+        "subnets": [
+          { "name": "[variables('subnet1Name')]", "properties": { "addressPrefix": "[variables('subnet1Prefix')]" } },
+          {
+            "name": "[variables('azureFirewallSubnetName')]",
+            "properties": {
+              "addressPrefix": "[variables('azureFirewallSubnetPrefix')]",
+              "serviceEndpoints": [{ "service": "Microsoft.Storage" }]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('vnet2Name')]",
+      "location": "[parameters('location2')]",
+      "properties": {
+        "addressSpace": { "addressPrefixes": ["[variables('vnet2AddressPrefix')]"] },
+        "subnets": [{ "name": "[variables('subnet2Name')]", "properties": { "addressPrefix": "[variables('subnet2Prefix')]" } }]
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2020-06-01",
+      "name": "NewWebNSG",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "RDP",
+            "properties": {
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "3389",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*",
+              "access": "Allow",
+              "priority": 1000,
+              "direction": "Inbound"
+            }
+          },
+          {
+            "name": "HTTP",
+            "properties": {
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "80",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*",
+              "access": "Allow",
+              "priority": 1010,
+              "direction": "Inbound"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2020-06-01",
+      "name": "NewBackendNSG",
+      "location": "[parameters('location2')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "RDP",
+            "properties": {
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "3389",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*",
+              "access": "Allow",
+              "priority": 1000,
+              "direction": "Inbound"
+            }
+          },
+          {
+            "name": "DenySocialMedia",
+            "properties": {
+              "protocol": "*",
+              "sourcePortRange": "*",
+              "destinationPortRange": "*",
+              "sourceAddressPrefixes": [
+                "31.13.24.0/21",
+                "157.240.0.0/16",
+                "199.16.156.0/22",
+                "104.244.42.0/24"
+              ],
+              "destinationAddressPrefix": "*",
+              "access": "Deny",
+              "priority": 900,
+              "direction": "Outbound"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/routeTables",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('routeTableName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "routes": [
+          {
+            "name": "RouteToFirewall",
+            "properties": {
+              "addressPrefix": "0.0.0.0/0",
+              "nextHopType": "VirtualAppliance",
+              "nextHopIpAddress": "10.10.100.4"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('azureFirewallPublicIPName')]",
+      "location": "[parameters('location')]",
+      "sku": { "name": "Standard" },
+      "properties": { "publicIPAllocationMethod": "Static" }
+    },
+    {
+      "type": "Microsoft.Network/firewallPolicies",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('firewallPolicyName')]",
+      "location": "[parameters('location')]",
+      "properties": { "sku": { "tier": "[parameters('firewallTier')]" }, "threatIntelMode": "Alert" }
+    },
+    {
+      "type": "Microsoft.Network/firewallPolicies/ruleCollectionGroups",
+      "apiVersion": "2020-11-01",
+      "name": "[concat(variables('firewallPolicyName'), '/', variables('ruleCollectionGroupName'))]",
+      "location": "[parameters('location')]",
+      "dependsOn": ["[resourceId('Microsoft.Network/firewallPolicies', variables('firewallPolicyName'))]"],
+      "properties": {
+        "priority": 100,
+        "ruleCollections": [
+          {
+            "ruleCollectionType": "FirewallPolicyNatRuleCollection",
+            "name": "NewNatRuleCollection",
+            "priority": 100,
+            "action": { "type": "Dnat" },
+            "rules": [
+              {
+                "name": "RDPToNewWS11",
+                "ruleType": "NatRule",
+                "ipProtocols": ["TCP"],
+                "sourceAddresses": ["*"],
+                "destinationAddresses": [
+                  "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('azureFirewallPublicIPName'))).ipAddress]"
+                ],
+                "destinationPorts": ["3389"],
+                "translatedAddress": "[reference(resourceId('Microsoft.Network/networkInterfaces', variables('nic3Name'))).ipConfigurations[0].properties.privateIPAddress]",
+                "translatedPort": "3389"
+              }
+            ]
+          },
+          {
+            "ruleCollectionType": "FirewallPolicyFilterRuleCollection",
+            "name": "NewAppRuleCollection",
+            "priority": 200,
+            "action": { "type": "Allow" },
+            "rules": [
+              {
+                "name": "AllowNewMicrosoft",
+                "ruleType": "ApplicationRule",
+                "protocols": [{ "protocolType": "Https", "port": 443 }],
+                "targetFqdns": ["*.microsoft.com", "*.windowsupdate.com"],
+                "sourceAddresses": ["[variables('subnet1Prefix')]", "[variables('subnet2Prefix')]"]
+              }
+            ]
+          },
+          {
+            "ruleCollectionType": "FirewallPolicyFilterRuleCollection",
+            "name": "NewNetRuleCollection",
+            "priority": 300,
+            "action": { "type": "Allow" },
+            "rules": [
+              {
+                "name": "AllowNewInternalTraffic",
+                "ruleType": "NetworkRule",
+                "ipProtocols": ["Any"],
+                "sourceAddresses": ["[variables('subnet1Prefix')]", "[variables('subnet2Prefix')]"],
+                "destinationAddresses": ["[variables('subnet1Prefix')]", "[variables('subnet2Prefix')]"],
+                "destinationPorts": ["*"]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/azureFirewalls",
+      "apiVersion": "2020-11-01",
+      "name": "[variables('azureFirewallName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name'))]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', variables('azureFirewallPublicIPName'))]",
+        "[resourceId('Microsoft.Network/firewallPolicies', variables('firewallPolicyName'))]"
+      ],
+      "properties": {
+        "sku": { "name": "[parameters('firewallSku')]", "tier": "[parameters('firewallTier')]" },
+        "threatIntelMode": "Alert",
+        "firewallPolicy": { "id": "[resourceId('Microsoft.Network/firewallPolicies', variables('firewallPolicyName'))]" },
+        "ipConfigurations": [
+          {
+            "name": "NewAzureFirewallIPConfig",
+            "properties": {
+              "subnet": { "id": "[concat(resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name')), '/subnets/', variables('azureFirewallSubnetName'))]" },
+              "publicIPAddress": { "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('azureFirewallPublicIPName'))]" },
+              "privateIPAddress": "10.10.100.4",
+              "privateIPAllocationMethod": "Static"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('publicIPAddressName')]",
+      "location": "[parameters('location')]",
+      "sku": { "name": "Standard" },
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "dnsSettings": { "domainNameLabel": "[concat('new-web-lb-', uniqueString(resourceGroup().id))]" }
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('rdGatewayPublicIPName')]",
+      "location": "[parameters('location')]",
+      "sku": { "name": "Standard" },
+      "properties": {
+        "publicIPAllocationMethod": "Static",
+        "dnsSettings": { "domainNameLabel": "[concat('new-rdgw-', uniqueString(resourceGroup().id))]" }
+      }
+    },
+    {
+      "type": "Microsoft.Network/loadBalancers",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('loadBalancerName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": ["[resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))]"],
+      "sku": { "name": "Standard" },
+      "properties": {
+        "frontendIPConfigurations": [
+          {
+            "name": "NewLoadBalancerFrontEnd",
+            "properties": { "publicIPAddress": { "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))]" } }
+          }
+        ],
+        "backendAddressPools": [{ "name": "NewBackendPool" }],
+        "loadBalancingRules": [
+          {
+            "name": "NewLBRule",
+            "properties": {
+              "frontendIPConfiguration": { "id": "[concat(resourceId('Microsoft.Network/loadBalancers', variables('loadBalancerName')), '/frontendIPConfigurations/NewLoadBalancerFrontEnd')]" },
+              "backendAddressPool": { "id": "[concat(resourceId('Microsoft.Network/loadBalancers', variables('loadBalancerName')), '/backendAddressPools/NewBackendPool')]" },
+              "protocol": "Tcp",
+              "frontendPort": 80,
+              "backendPort": 80,
+              "enableFloatingIP": false,
+              "idleTimeoutInMinutes": 5,
+              "probe": { "id": "[concat(resourceId('Microsoft.Network/loadBalancers', variables('loadBalancerName')), '/probes/NewHealthProbe')]" }
+            }
+          }
+        ],
+        "probes": [
+          { "name": "NewHealthProbe", "properties": { "protocol": "Http", "port": 80, "requestPath": "/", "intervalInSeconds": 15, "numberOfProbes": 2 } }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/loadBalancers",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('rdGatewayName')]",
+      "location": "[parameters('location')]",
+      "dependsOn": ["[resourceId('Microsoft.Network/publicIPAddresses', variables('rdGatewayPublicIPName'))]"],
+      "sku": { "name": "Standard" },
+      "properties": {
+        "frontendIPConfigurations": [
+          { "name": "NewRDFrontEnd", "properties": { "publicIPAddress": { "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('rdGatewayPublicIPName'))]" } } }
+        ],
+        "backendAddressPools": [{ "name": "NewRDBackendPool" }],
+        "loadBalancingRules": [
+          {
+            "name": "NewRDRule",
+            "properties": {
+              "frontendIPConfiguration": { "id": "[concat(resourceId('Microsoft.Network/loadBalancers', variables('rdGatewayName')), '/frontendIPConfigurations/NewRDFrontEnd')]" },
+              "backendAddressPool": { "id": "[concat(resourceId('Microsoft.Network/loadBalancers', variables('rdGatewayName')), '/backendAddressPools/NewRDBackendPool')]" },
+              "protocol": "Tcp",
+              "frontendPort": 443,
+              "backendPort": 443,
+              "enableFloatingIP": false,
+              "idleTimeoutInMinutes": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Compute/availabilitySets",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('availabilitySetName')]",
+      "location": "[parameters('location')]",
+      "sku": { "name": "Aligned" },
+      "properties": { "platformFaultDomainCount": 2, "platformUpdateDomainCount": 2 }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('nic1Name')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name'))]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'NewWebNSG')]",
+        "[resourceId('Microsoft.Network/loadBalancers', variables('loadBalancerName'))]",
+        "[resourceId('Microsoft.Network/routeTables', variables('routeTableName'))]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "primary": true,
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "10.10.1.4",
+              "subnet": { "id": "[concat(resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name')), '/subnets/', variables('subnet1Name'))]" },
+              "loadBalancerBackendAddressPools": [
+                { "id": "[concat(resourceId('Microsoft.Network/loadBalancers', variables('loadBalancerName')), '/backendAddressPools/NewBackendPool')]" }
+              ]
+            }
+          }
+        ],
+        "networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'NewWebNSG')]" }
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('nic2Name')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name'))]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'NewWebNSG')]",
+        "[resourceId('Microsoft.Network/loadBalancers', variables('loadBalancerName'))]",
+        "[resourceId('Microsoft.Network/routeTables', variables('routeTableName'))]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "primary": true,
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "10.10.1.5",
+              "subnet": { "id": "[concat(resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name')), '/subnets/', variables('subnet1Name'))]" },
+              "loadBalancerBackendAddressPools": [
+                { "id": "[concat(resourceId('Microsoft.Network/loadBalancers', variables('loadBalancerName')), '/backendAddressPools/NewBackendPool')]" }
+              ]
+            }
+          }
+        ],
+        "networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'NewWebNSG')]" }
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('nic3Name')]",
+      "location": "[parameters('location2')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet2Name'))]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'NewBackendNSG')]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "primary": true,
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "10.20.1.4",
+              "subnet": { "id": "[concat(resourceId('Microsoft.Network/virtualNetworks', variables('vnet2Name')), '/subnets/', variables('subnet2Name'))]" }
+            }
+          }
+        ],
+        "networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'NewBackendNSG')]" }
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2020-06-01",
+      "name": "new-w1",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('nic1Name'))]",
+        "[resourceId('Microsoft.Compute/availabilitySets', variables('availabilitySetName'))]"
+      ],
+      "properties": {
+        "hardwareProfile": { "vmSize": "[variables('webVMSize')]" },
+        "availabilitySet": { "id": "[resourceId('Microsoft.Compute/availabilitySets', variables('availabilitySetName'))]" },
+        "osProfile": {
+          "computerName": "new-w1",
+          "adminUsername": "[parameters('adminUsername')]",
+          "adminPassword": "[parameters('adminPassword')]",
+          "windowsConfiguration": { "provisionVMAgent": true, "enableAutomaticUpdates": true }
+        },
+        "storageProfile": {
+          "imageReference": { "publisher": "MicrosoftWindowsServer", "offer": "WindowsServer", "sku": "2019-Datacenter", "version": "latest" },
+          "osDisk": { "createOption": "FromImage", "managedDisk": { "storageAccountType": "StandardSSD_LRS" } }
+        },
+        "networkProfile": { "networkInterfaces": [{ "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nic1Name'))]" }] }
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2020-06-01",
+      "name": "new-w2",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('nic2Name'))]",
+        "[resourceId('Microsoft.Compute/availabilitySets', variables('availabilitySetName'))]"
+      ],
+      "properties": {
+        "hardwareProfile": { "vmSize": "[variables('webVMSize')]" },
+        "availabilitySet": { "id": "[resourceId('Microsoft.Compute/availabilitySets', variables('availabilitySetName'))]" },
+        "osProfile": {
+          "computerName": "new-w2",
+          "adminUsername": "[parameters('adminUsername')]",
+          "adminPassword": "[parameters('adminPassword')]",
+          "windowsConfiguration": { "provisionVMAgent": true, "enableAutomaticUpdates": true }
+        },
+        "storageProfile": {
+          "imageReference": { "publisher": "MicrosoftWindowsServer", "offer": "WindowsServer", "sku": "2019-Datacenter", "version": "latest" },
+          "osDisk": { "createOption": "FromImage", "managedDisk": { "storageAccountType": "StandardSSD_LRS" } }
+        },
+        "networkProfile": { "networkInterfaces": [{ "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nic2Name'))]" }] }
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2020-06-01",
+      "name": "new-WS11",
+      "location": "[parameters('location2')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('nic3Name'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountEastUS2'))]"
+      ],
+      "properties": {
+        "hardwareProfile": { "vmSize": "[variables('backendVMSize')]" },
+        "osProfile": {
+          "computerName": "new-WS11",
+          "adminUsername": "[parameters('adminUsername')]",
+          "adminPassword": "[parameters('adminPassword')]",
+          "windowsConfiguration": { "provisionVMAgent": true, "enableAutomaticUpdates": true }
+        },
+        "storageProfile": {
+          "imageReference": { "publisher": "MicrosoftWindowsServer", "offer": "WindowsServer", "sku": "2019-Datacenter", "version": "latest" },
+          "osDisk": { "createOption": "FromImage", "managedDisk": { "storageAccountType": "StandardSSD_LRS" } }
+        },
+        "networkProfile": { "networkInterfaces": [{ "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nic3Name'))]" }] }
+      }
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts/fileServices/shares",
+      "apiVersion": "2021-04-01",
+      "name": "[concat(variables('storageAccountEastUS2'), '/default/', variables('fileShareName'))]",
+      "dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('storageAccountEastUS2'))]"],
+      "properties": { "accessTier": "TransactionOptimized", "shareQuota": 5120 }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "apiVersion": "2020-06-01",
+      "name": "[concat(variables('vnet1Name'), '/peerToSecondary')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet2Name'))]",
+        "[resourceId('Microsoft.Network/azureFirewalls', variables('azureFirewallName'))]"
+      ],
+      "properties": {
+        "allowVirtualNetworkAccess": true,
+        "allowForwardedTraffic": true,
+        "allowGatewayTransit": false,
+        "useRemoteGateways": false,
+        "remoteVirtualNetwork": { "id": "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet2Name'))]" }
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "apiVersion": "2020-06-01",
+      "name": "[concat(variables('vnet2Name'), '/peerToPrimary')]",
+      "location": "[parameters('location2')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet2Name'))]",
+        "[resourceId('Microsoft.Network/azureFirewalls', variables('azureFirewallName'))]"
+      ],
+      "properties": {
+        "allowVirtualNetworkAccess": true,
+        "allowForwardedTraffic": true,
+        "allowGatewayTransit": false,
+        "useRemoteGateways": false,
+        "remoteVirtualNetwork": { "id": "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet1Name'))]" }
+      }
+    }
+  ],
+  "outputs": {
+    "webLoadBalancerDNS": {
+      "type": "String",
+      "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('publicIPAddressName'))).dnsSettings.fqdn]"
+    },
+    "rdGatewayDNS": {
+      "type": "String",
+      "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('rdGatewayPublicIPName'))).dnsSettings.fqdn]"
+    },
+    "storageAccountEastUSName": { "type": "String", "value": "[variables('storageAccountEastUS')]" },
+    "storageAccountEastUS2Name": { "type": "String", "value": "[variables('storageAccountEastUS2')]" },
+    "fileShareName": { "type": "String", "value": "[variables('fileShareName')]" },
+    "azureFirewallPublicIP": { "type": "String", "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('azureFirewallPublicIPName'))).ipAddress]" }
+  }
+}
